@@ -548,7 +548,7 @@ describe('sendMessage', () => {
       'https://api.sgroup.qq.com',
       '/v2/users/test-chat-id/messages',
       'test-token',
-      { content: '**bold**', msg_type: 0, msg_id: 'msg-001', msg_seq: 2 },
+      { content: '**bold**', msg_type: 0, msg_id: 'msg-001', msg_seq: 1 },
     );
   });
 
