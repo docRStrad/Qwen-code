@@ -1133,6 +1133,14 @@ export function convertOpenAIResponseToGemini(
           });
         }
       }
+    } else if (choice.message.function_call) {
+      const functionCall = choice.message.function_call;
+      parts.push({
+        functionCall: {
+          name: functionCall.name,
+          args: safeJsonParse(functionCall.arguments ?? '', {}),
+        },
+      });
     }
 
     response.candidates = [
@@ -1361,6 +1369,14 @@ export function convertOpenAIChunkToGemini(
           );
         }
       }
+    } else if (choice.delta?.function_call) {
+      const functionCall = choice.delta.function_call;
+      toolCallParser.addChunk(
+        0,
+        functionCall.arguments ?? '',
+        undefined,
+        functionCall.name,
+      );
     }
 
     // Only emit function calls when streaming is complete (finish_reason is present)

@@ -2692,6 +2692,44 @@ describe('OpenAIContentConverter', () => {
       expect(response.candidates).toEqual([]);
     });
 
+    it('should convert legacy function_call responses to Gemini function calls', () => {
+      const response = converter.convertOpenAIResponseToGemini(
+        {
+          object: 'chat.completion',
+          id: 'chatcmpl-function-call',
+          created: 123,
+          model: 'test-model',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                function_call: {
+                  name: 'read_file',
+                  arguments: '{"path":"README.md"}',
+                },
+              },
+              finish_reason: 'function_call',
+              logprobs: null,
+            },
+          ],
+        } as unknown as OpenAI.Chat.ChatCompletion,
+        requestContext,
+      );
+
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      expect(parts).toEqual([
+        {
+          functionCall: {
+            name: 'read_file',
+            args: { path: 'README.md' },
+          },
+        },
+      ]);
+      expect(response.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
+    });
+
     it('keeps the estimated prompt/completion split summing to total tokens', () => {
       // When a provider reports only total_tokens, the 70/30 estimate must
       // still add back up to the total instead of rounding each half on its
@@ -5624,6 +5662,85 @@ describe('Truncated tool call detection in streaming', () => {
     );
 
     expect(result.candidates?.[0]?.finishReason).toBe(FinishReason.MAX_TOKENS);
+  });
+
+  it('should convert legacy streaming function_call chunks to Gemini function calls', () => {
+    const ctx = createStreamingRequestContext();
+
+    converter.convertOpenAIChunkToGemini(
+      {
+        object: 'chat.completion.chunk',
+        id: 'legacy-c1',
+        created: 100,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              function_call: {
+                name: 'read_file',
+                arguments: '{"path"',
+              },
+            },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      } as unknown as OpenAI.Chat.ChatCompletionChunk,
+      ctx,
+    );
+
+    converter.convertOpenAIChunkToGemini(
+      {
+        object: 'chat.completion.chunk',
+        id: 'legacy-c2',
+        created: 100,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              function_call: {
+                arguments: ':"README.md"}',
+              },
+            },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      } as unknown as OpenAI.Chat.ChatCompletionChunk,
+      ctx,
+    );
+
+    const result = converter.convertOpenAIChunkToGemini(
+      {
+        object: 'chat.completion.chunk',
+        id: 'legacy-c3',
+        created: 101,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            delta: {},
+            finish_reason: 'function_call',
+            logprobs: null,
+          },
+        ],
+      } as unknown as OpenAI.Chat.ChatCompletionChunk,
+      ctx,
+    );
+
+    const parts = result.candidates?.[0]?.content?.parts ?? [];
+    expect(parts).toEqual([
+      {
+        functionCall: {
+          id: expect.any(String),
+          name: 'read_file',
+          args: { path: 'README.md' },
+        },
+      },
+    ]);
+    expect(result.candidates?.[0]?.finishReason).toBe(FinishReason.STOP);
   });
 });
 
