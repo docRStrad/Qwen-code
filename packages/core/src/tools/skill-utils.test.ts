@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi } from 'vitest';
-import { applySkillAllowedTools } from './skill-utils.js';
+import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest';
+import {
+  applySkillAllowedTools,
+  collectAvailableSkillEntries,
+  invalidateCollectedSkillEntriesCache,
+} from './skill-utils.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
+import type { Config } from '../config/config.js';
+import type { SkillManager } from '../skills/skill-manager.js';
 
 function mockPermissionManager(): {
   pm: PermissionManager;
@@ -59,5 +65,199 @@ describe('applySkillAllowedTools', () => {
     expect(addSessionAllowRule).toHaveBeenCalledTimes(2);
     expect(addSessionAllowRule).toHaveBeenNthCalledWith(1, 'Bash(unbalanced');
     expect(addSessionAllowRule).toHaveBeenNthCalledWith(2, 'Read');
+  });
+});
+
+describe('collectAvailableSkillEntries cache', () => {
+  function createMockSkillManager(): SkillManager {
+    return {
+      listSkills: vi.fn().mockResolvedValue([]),
+      isSkillActive: vi.fn().mockReturnValue(true),
+    } as unknown as SkillManager;
+  }
+
+  function createMockConfig(): Config {
+    return {
+      get: () => undefined,
+      on: () => {},
+      getPreventSystemSleepEnabled: () => false,
+      getDisabledSkillNames: vi.fn().mockReturnValue(new Set<string>()),
+      getModelInvocableCommandsProvider: vi.fn().mockReturnValue(undefined),
+    } as unknown as Config;
+  }
+
+  // Reset module-level cache before each test so tests are isolated.
+  beforeEach(() => {
+    invalidateCollectedSkillEntriesCache();
+  });
+
+  afterEach(() => {
+    // Teardown: invalidate so other tests are unaffected.
+    invalidateCollectedSkillEntriesCache();
+  });
+
+  it('cache miss on first call returns entries', async () => {
+    const sm = createMockSkillManager();
+    const cfg = createMockConfig();
+
+    const result = await collectAvailableSkillEntries(sm, cfg);
+
+    // First call should return a valid result (no error thrown).
+    expect(result).toBeDefined();
+    expect(result).toHaveProperty('availableSkills');
+    expect(result).toHaveProperty('entries');
+  });
+
+  it('cache hit returns same object reference on subsequent call', async () => {
+    // With WeakMap-based cache keyed by (skillManager, config) identity,
+    // the SAME instances must be reused to demonstrate cache hit.
+    const sm = createMockSkillManager();
+    const cfg = createMockConfig();
+
+    const result1 = await collectAvailableSkillEntries(sm, cfg);
+    const result2 = await collectAvailableSkillEntries(sm, cfg);
+
+    // Same instances → cache hit → identical object reference.
+    expect(result1).toBe(result2);
+  });
+
+  it('cache invalidation forces recomputation', async () => {
+    const sm1 = createMockSkillManager();
+    const cfg1 = createMockConfig();
+
+    const result1 = await collectAvailableSkillEntries(sm1, cfg1);
+
+    invalidateCollectedSkillEntriesCache();
+
+    const sm2 = createMockSkillManager();
+    const cfg2 = createMockConfig();
+    const result2 = await collectAvailableSkillEntries(sm2, cfg2);
+
+    // After invalidation, a new object should be returned.
+    expect(result2).not.toBe(result1);
+    expect(result2).toHaveProperty('availableSkills');
+    expect(result2).toHaveProperty('entries');
+  });
+
+  it('multiple invalidations in a row produce distinct objects', async () => {
+    const sm1 = createMockSkillManager();
+    const cfg1 = createMockConfig();
+    const result1 = await collectAvailableSkillEntries(sm1, cfg1);
+
+    invalidateCollectedSkillEntriesCache();
+    const sm2 = createMockSkillManager();
+    const cfg2 = createMockConfig();
+    const result2 = await collectAvailableSkillEntries(sm2, cfg2);
+
+    invalidateCollectedSkillEntriesCache();
+    invalidateCollectedSkillEntriesCache();
+    const sm3 = createMockSkillManager();
+    const cfg3 = createMockConfig();
+    const result3 = await collectAvailableSkillEntries(sm3, cfg3);
+
+    expect(result2).not.toBe(result1);
+    expect(result3).not.toBe(result2);
+  });
+
+  it('listSkills is not called on cache hit', async () => {
+    // Invalidate the cache primed by beforeEach so we start fresh.
+    invalidateCollectedSkillEntriesCache();
+    const sm = createMockSkillManager();
+    const cfg = createMockConfig();
+
+    await collectAvailableSkillEntries(sm, cfg);
+    expect(sm.listSkills).toHaveBeenCalledTimes(1);
+
+    // Second call — cache hit, listSkills should NOT be called again.
+    await collectAvailableSkillEntries(sm, cfg);
+    expect(sm.listSkills).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent callers share a single compute (inflight promise dedup)', async () => {
+    // Invalidate so we start with a cold cache.
+    invalidateCollectedSkillEntriesCache();
+    const sm = createMockSkillManager();
+    const cfg = createMockConfig();
+
+    // Fire 3 concurrent calls — all should share the same in-flight promise
+    // so listSkills() is invoked exactly once, not three times.
+    const [r1, r2, r3] = await Promise.all([
+      collectAvailableSkillEntries(sm, cfg),
+      collectAvailableSkillEntries(sm, cfg),
+      collectAvailableSkillEntries(sm, cfg),
+    ]);
+
+    // All three resolve to the same object reference.
+    expect(r1).toBe(r2);
+    expect(r2).toBe(r3);
+    // listSkills was called exactly once despite 3 concurrent callers.
+    expect(sm.listSkills).toHaveBeenCalledTimes(1);
+  });
+
+  it('cache reflects actual skill data and updates after invalidation', async () => {
+    // Set up a mock skill manager that returns non-empty skill data.
+    const skill1 = {
+      name: 'git-skill',
+      description: 'Git operations',
+      level: 'project' as const,
+      filePath: '/tmp/skills/git-skill',
+      body: '# Git Skill',
+      disableModelInvocation: false,
+    };
+    const skill2 = {
+      name: 'docker-skill',
+      description: 'Docker management',
+      level: 'project' as const,
+      filePath: '/tmp/skills/docker-skill',
+      body: '# Docker Skill',
+      disableModelInvocation: false,
+    };
+
+    // Reuse the SAME (sm, cfg) pair so invalidation targets this entry.
+    const sm = createMockSkillManager();
+    const cfg = createMockConfig();
+
+    // Set up the mock directly (sm.listSkills is already a vi.fn).
+    const listSkillsMock = sm.listSkills as ReturnType<typeof vi.fn>;
+    listSkillsMock.mockResolvedValue([skill1, skill2]);
+
+    const result1 = await collectAvailableSkillEntries(sm, cfg);
+
+    // Verify listSkills was actually called
+    expect(listSkillsMock).toHaveBeenCalledTimes(1);
+
+    // Assert cached content reflects the input skills.
+    expect(result1.availableSkills).toHaveLength(2);
+    expect(result1.availableSkills.map((s) => s.name)).toEqual(
+      expect.arrayContaining(['git-skill', 'docker-skill']),
+    );
+    expect(result1.entries).toHaveLength(2);
+    // Entries are sorted: file-based skills first (by level), then alphabetically by name
+    expect(result1.entries.map((e) => e.name)).toContain('docker-skill');
+    expect(result1.entries.map((e) => e.name)).toContain('git-skill');
+
+    // Invalidate cache and return different skills.
+    invalidateCollectedSkillEntriesCache();
+    const differentSkill = {
+      name: 'k8s-skill',
+      description: 'Kubernetes management',
+      level: 'project' as const,
+      filePath: '/tmp/skills/k8s-skill',
+      body: '# K8s Skill',
+      disableModelInvocation: false,
+    };
+    listSkillsMock.mockResolvedValueOnce([differentSkill]);
+
+    // Same instances, but cache was invalidated — should recompute.
+    const result2 = await collectAvailableSkillEntries(sm, cfg);
+
+    // After invalidation, the new result should reflect the changed data.
+    // With WeakMap cache, result2 is a different object from result1 because
+    // the specific (sm, cfg) entry was invalidated and recomputed.
+    expect(result2).not.toBe(result1);
+    expect(result2.availableSkills).toHaveLength(1);
+    expect(result2.availableSkills[0].name).toBe('k8s-skill');
+    expect(result2.entries).toHaveLength(1);
+    expect(result2.entries[0].name).toBe('k8s-skill');
   });
 });
