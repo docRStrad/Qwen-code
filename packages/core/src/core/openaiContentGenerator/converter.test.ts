@@ -21,6 +21,7 @@ import {
 } from '@google/genai';
 import type OpenAI from 'openai';
 import { convertToFunctionResponse } from '../coreToolScheduler.js';
+import { isOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
 
 describe('OpenAIContentConverter', () => {
   let converter: typeof OpenAIContentConverter;
@@ -2751,6 +2752,7 @@ describe('OpenAIContentConverter', () => {
       expect(parts?.[0]).toEqual(
         expect.objectContaining({ thought: true, text: 'chain-of-thought' }),
       );
+      expect(isOpenAIReasoningThoughtPart(parts?.[0] as Part)).toBe(true);
       expect(parts?.[1]).toEqual(
         expect.objectContaining({ text: 'final answer' }),
       );
@@ -2783,6 +2785,7 @@ describe('OpenAIContentConverter', () => {
       expect(parts?.[0]).toEqual(
         expect.objectContaining({ thought: true, text: 'chain-of-thought' }),
       );
+      expect(isOpenAIReasoningThoughtPart(parts?.[0] as Part)).toBe(true);
       expect(parts?.[1]).toEqual(
         expect.objectContaining({ text: 'final answer' }),
       );
@@ -2814,6 +2817,7 @@ describe('OpenAIContentConverter', () => {
       expect(parts?.[0]).toEqual(
         expect.objectContaining({ thought: true, text: 'thinking...' }),
       );
+      expect(isOpenAIReasoningThoughtPart(parts?.[0] as Part)).toBe(true);
       expect(parts?.[1]).toEqual(
         expect.objectContaining({ text: 'visible text' }),
       );
@@ -4362,12 +4366,15 @@ describe('OpenAIContentConverter', () => {
         context,
       );
 
+      const finalParts = finalChunk.candidates?.[0]?.content?.parts;
+
       expect(firstChunk.candidates?.[0]?.content?.parts).toEqual([]);
-      expect(finalChunk.candidates?.[0]?.content?.parts).toEqual([
+      expect(finalParts).toEqual([
         { text: 'separate reasoning channel', thought: true },
         { text: 'final ' },
         { text: 'answer' },
       ]);
+      expect(isOpenAIReasoningThoughtPart(finalParts?.[0] as Part)).toBe(true);
     });
 
     it('should flush reasoning-only chunks when tagged streaming content has no thinking tags', () => {
